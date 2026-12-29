@@ -573,7 +573,7 @@
   }));
 
   function normalize(s) {
-    return (s || "").toLowerCase().replace(/\s+/g, "")
+    return (s || "").toLowerCase().replace(/[\s\u0000-\u001f]+/g, "") // 일부 PDF 는 띄어쓰기가 제어 문자(\u0001)로 추출됨
       .replace(/[.,!?~·"'“”‘’「」\[\]\(\)<>:;\-_/\\#@%]/g, "");
   }
   function flatten(sections) {
