@@ -866,6 +866,8 @@ function renderBlankGrading(attempt, examType) {
 async function renderGradeExtra(attempt, examType) {
   const box = document.getElementById("grade-extra");
   if (!box) return;
+  try { await BlankRubrics.loadOverrides(db); }
+  catch (e) { box.innerHTML = `<p style="color:#f17a8a;">${escapeHtml(e.message)}</p>`; return; }
   const exam = window.BlankRubrics && BlankRubrics.EXAMS[examType];
   const ans = attempt.essay_answers || {};
   const missHtml = !exam ? "" : `
@@ -1087,7 +1089,9 @@ async function openRefs() {
 async function reloadRefRows() {
   const { data, error } = await db.from("exam_references").select("*").order("updated_at");
   refRows = error ? [] : data;
-  return error;
+  if (error) return error;
+  try { rubricTableReady = await BlankRubrics.loadOverrides(db); } catch (e) { return e; }
+  return null;
 }
 
 function refRowHtml(def, r) {
@@ -1128,6 +1132,7 @@ function renderRefs(loadError) {
         <label class="btn ghost sm" style="display:inline-block; margin-top:4px;">+ 답안지 파일 추가 (여러 개 선택 가능)
           <input type="file" accept=".pdf,.txt,.md" multiple data-add="${examType}" style="display:none;"></label>
         <div class="ref-check">${coverageHtml(examType)}</div>
+        ${rubricToolsHtml(examType)}
       </div>`;
   }).join("");
 
@@ -1146,7 +1151,7 @@ function renderRefs(loadError) {
         <span style="margin-left:8px; color:#97a1b8; font-size:12px;">파일명(온보딩1·온보딩2·세일즈1·세일즈2 / 피드백·메타·플릭스)으로 시험을 찾습니다</span>
         <div id="ref-status" style="margin-top:6px; color:#97a1b8;"></div></div>
       <p style="margin:10px 0 0; color:#97a1b8; font-size:12px;">
-        ※ 원문 파일을 바꿔도 자동 채점 키워드는 그대로입니다. 백지 시험(온보딩·세일즈·플릭스)은 「원문에 없는 채점 항목」이 뜨면 채점 기준 갱신이 필요합니다.</p>
+        ※ 백지 시험(온보딩·세일즈·플릭스)은 답안지를 교체하면 AI가 새 채점 기준을 만듭니다. 바뀐 항목을 확인하고 「적용」을 누르면 다음 응시부터 반영됩니다. 이미 저장된 점수는 바뀌지 않습니다. 피드백·메타광고는 자동으로 바뀌지 않습니다.</p>
     </div>
     ${examHtml}`;
 
@@ -1173,6 +1178,10 @@ function renderRefs(loadError) {
     if (unknown.length) alert("파일명으로 시험을 찾지 못해 건너뜀:\n" + unknown.join("\n") + "\n\n각 시험 카드의 「+ 원문 파일 추가」로 올려주세요.");
     if (pairs.length) await uploadRefs(pairs);
   });
+  box.querySelectorAll("[data-rubric-act]").forEach(b => b.addEventListener("click", () => {
+    const [examType, areaKey] = b.dataset.rubricKey.split(":");
+    ({ make: makeRubric, apply: applyRubric, revert: revertRubric, drop: dropRubricDraft })[b.dataset.rubricAct](examType, areaKey);
+  }));
   box.querySelectorAll("[data-del]").forEach(b => b.addEventListener("click", () => deleteRef(b.dataset.del)));
   box.querySelectorAll("[data-dl-file]").forEach(b => b.addEventListener("click", () =>
     downloadRefFile(refRows.find(r => r.slot === b.dataset.dlFile))));
@@ -1212,6 +1221,7 @@ function coverageHtml(examType) {
 async function uploadRefs(pairs) {
   const status = document.getElementById("ref-status");
   let ok = 0;
+  const done = [];
   for (const [def, file] of pairs) {
     try {
       status.textContent = `${def.title} — 텍스트 추출 중...`;
@@ -1230,7 +1240,7 @@ async function uploadRefs(pairs) {
         file_name: file.name.normalize("NFC"), storage_path: path, content, updated_at: new Date().toISOString(),
       });
       if (error) throw error;
-      ok++;
+      ok++; done.push(def);
     } catch (e) {
       alert(`${def.title} 업로드 실패: ${e.message}`);
     }
@@ -1239,7 +1249,147 @@ async function uploadRefs(pairs) {
   await reloadRefRows();
   renderRefs();
   if (ok) showToast(`${ok}개 저장됨`);
+  // 바뀐 답안지에 해당하는 백지 시험 영역의 채점 기준 초안을 이어서 만든다
+  const keys = new Set();
+  done.forEach(def => {
+    const exam = BlankRubrics.EXAMS[def.exam];
+    if (exam) Object.keys(exam.areas).filter(k => def.area === "*" || def.area === k).forEach(k => keys.add(`${def.exam}:${k}`));
+  });
+  await Promise.all([...keys].map(k => makeRubric(...k.split(":"))));
 }
+
+// ---------- AI 채점 기준 (백지 시험) ----------
+// 답안지 원문 + 지금 기준 → Edge Function(generate-rubric)이 「바뀐 항목만」 돌려줌 → 여기서 합치고 검사 → 「적용」 시 exam_rubrics 저장
+let rubricTableReady = false;
+const rubricDrafts = {};  // "exam:area" → { busy } | { error } | { sections, removed, updated, added, dropped, summary }
+
+function rubricSourceText(examType, areaKey) {
+  return refRows.filter(r => r.exam_type === examType && (r.area === areaKey || r.area === "*")).map(r => r.content || "").join("\n");
+}
+
+function rubricToolsHtml(examType) {
+  const exam = BlankRubrics.EXAMS[examType];
+  if (!exam) return "";
+  return Object.keys(exam.areas).map(areaKey => {
+    const area = exam.areas[areaKey], key = `${examType}:${areaKey}`, d = rubricDrafts[key];
+    const btn = (act, text, cls) => `<button class="btn ${cls} sm" data-rubric-act="${act}" data-rubric-key="${key}">${text}</button>`;
+    const li = (arr, f) => arr.length ? `<ul style="margin:4px 0 10px; padding-left:18px;">${arr.map(x => `<li>${f(x)}</li>`).join("")}</ul>` : "";
+    const item = p => `${escapeHtml(p.k)} <span style="color:#97a1b8;">(${p.w}점)</span>`;
+    let body = "";
+    if (d && d.busy) body = `<div style="margin-top:8px; color:#97a1b8;">새 답안지로 채점 기준을 만드는 중입니다. 1~4분 걸립니다. 이 화면을 닫지 마세요.</div>`;
+    else if (d && d.error) body = `<div style="margin-top:8px; color:#f6c6cc;">채점 기준을 만들지 못했습니다: ${escapeHtml(d.error)}<br>채점은 지금 기준 그대로 진행됩니다.</div>`;
+    else if (d) {
+      const changed = d.removed.length + d.updated.length + d.added.length;
+      const total = BlankRubrics.flatten(d.sections);
+      body = `<div style="margin-top:8px; border:1px solid #3a4157; border-radius:10px; padding:12px 14px;">
+        <b>새 채점 기준 초안</b> — 추가 ${d.added.length} · 수정 ${d.updated.length} · 삭제 ${d.removed.length} (적용 후 ${total.length}개 항목)
+        <p style="margin:6px 0; color:#97a1b8;">${escapeHtml(d.summary)}</p>
+        ${d.added.length ? "<b>추가</b>" + li(d.added, item) : ""}
+        ${d.updated.length ? "<b>수정</b>" + li(d.updated, u => `${item(u.from)} → ${item(u.to)}`) : ""}
+        ${d.removed.length ? "<b>삭제</b>" + li(d.removed, item) : ""}
+        ${d.dropped.length ? `<b style="color:#f6c688;">⚠️ 자동으로 뺀 항목 (인정 단어가 원문에 없거나 공개하면 안 되는 내용)</b>` + li(d.dropped, item) : ""}
+        <div class="ref-actions">${changed || d.dropped.length ? btn("apply", "적용", "success") : "<span>바뀐 항목이 없습니다.</span>"} ${btn("drop", "닫기", "ghost")}</div></div>`;
+    }
+    return `<div style="margin-top:12px; font-size:13px; color:#c4ccdb;">
+      <div class="ref-actions"><span>${escapeHtml(area.label)} 채점 기준${area.appliedAt ? ` · ${formatTime(area.appliedAt)} 적용` : ""}</span>
+        ${d && d.busy ? "" : btn("make", "AI로 채점 기준 만들기", "ghost")}
+        ${area.appliedAt && area.prev ? btn("revert", "이전 기준으로 되돌리기", "ghost") : ""}</div>${body}</div>`;
+  }).join("");
+}
+
+async function callRubricAi(body) {
+  const { data, error } = await db.functions.invoke("generate-rubric", { body });
+  if (!error) return data;
+  let msg = error.message;
+  if (error.context && error.context.json) { try { msg = (await error.context.json()).error || msg; } catch (_) {} }
+  if (error.context && error.context.status === 404) msg = "AI 기능이 아직 설치되지 않았습니다 (Supabase Edge Function generate-rubric).";
+  throw new Error(msg);
+}
+
+// 공개 저장소·공개 표에 들어가면 안 되는 내용
+function rubricUnsafe(p) {
+  return /https?:|www\.|\.(com|co\.kr|kr|ly)\b|@|password|비밀번호|비번|\bpw\b/i.test(p.k + " " + p.any.flat().join(" "));
+}
+
+// 지금 기준에 AI 가 준 변경분을 합친다. 항목 번호 = flatten 순서(1부터)
+function mergeRubric(sections, change) {
+  const clean = c => ({ k: String(c.label).trim(), w: Math.min(4, Math.max(1, Math.round(c.weight))),
+    any: c.patterns.map(p => p.map(t => String(t).trim()).filter(t => BlankRubrics.normalize(t)))
+      .filter(p => BlankRubrics.normalize(p.join("")).length >= 2) });
+  let n = 0;
+  const remove = new Set(change.remove), upd = new Map(change.update.map(u => [u.id, clean(u)]));
+  const out = sections.map(sec => ({ title: sec.title, points: sec.points.map(p => {
+    n++;
+    if (remove.has(n)) return null;
+    return upd.has(n) ? upd.get(n) : { k: p.k, w: p.w, any: p.any };
+  }).filter(Boolean) }));
+  change.add.forEach(a => {
+    let sec = out.find(s => s.title === a.section);
+    if (!sec) out.push(sec = { title: a.section, points: [] });
+    sec.points.push(clean(a));
+  });
+  return out.filter(s => s.points.length);
+}
+
+async function makeRubric(examType, areaKey) {
+  const key = `${examType}:${areaKey}`;
+  if (rubricDrafts[key] && rubricDrafts[key].busy) return;
+  rubricDrafts[key] = { busy: true };
+  renderRefs();
+  try {
+    const source = BlankRubrics.normalize(rubricSourceText(examType, areaKey));
+    if (source.length < 300) throw new Error("답안지에서 글자를 거의 읽지 못했습니다. 글자를 선택할 수 있는 PDF인지 확인해 주세요.");
+    const base = BlankRubrics.EXAMS[examType].areas[areaKey].sections;
+    const ask = (sections, failing) => callRubricAi({ examType, areaKey, label: BlankRubrics.EXAMS[examType].areas[areaKey].label,
+      items: BlankRubrics.flatten(sections).map((p, i) => ({ id: i + 1, section: p.section, label: p.k, weight: p.w, patterns: p.any })), failing });
+    const change = await ask(base, []);
+    let merged = mergeRubric(base, change);
+    const bad = p => !p.any.length || !BlankRubrics.pointHit(source, p) || rubricUnsafe(p);
+    const failing = BlankRubrics.flatten(merged).map((p, i) => bad(p) ? i + 1 : 0).filter(Boolean);
+    // 원문에서 인정 단어를 못 찾은 항목만 한 번 더 고치게 한다
+    if (failing.length) {
+      const fix = await ask(merged, failing);
+      merged = mergeRubric(merged, { remove: fix.remove.filter(i => failing.includes(i)), update: fix.update.filter(u => failing.includes(u.id)), add: [] });
+    }
+    const dropped = BlankRubrics.flatten(merged).filter(bad);
+    const sections = merged.map(s => ({ title: s.title, points: s.points.filter(p => !bad(p)) })).filter(s => s.points.length);
+    // 바뀐 내용 정리: 라벨 기준으로 지금 기준과 비교
+    const before = BlankRubrics.flatten(base), after = BlankRubrics.flatten(sections);
+    if (after.length < 5) throw new Error("만들어진 채점 항목이 너무 적습니다. 답안지 파일을 확인해 주세요.");
+    const same = (a, b) => a.k === b.k && a.w === b.w && JSON.stringify(a.any) === JSON.stringify(b.any);
+    const updIds = new Map(change.update.map(u => [before[u.id - 1], String(u.label).trim()]));
+    const updated = [], removed = [], used = new Set();
+    before.forEach(p => {
+      const to = after.find(q => !used.has(q) && q.k === (updIds.get(p) || p.k));
+      if (!to) { if (!dropped.some(q => q.k === (updIds.get(p) || p.k))) removed.push(p); return; }
+      used.add(to);
+      if (!same(p, to)) updated.push({ from: p, to });
+    });
+    rubricDrafts[key] = { sections, removed, updated, added: after.filter(q => !used.has(q)), dropped, summary: change.summary };
+  } catch (e) {
+    rubricDrafts[key] = { error: e.message };
+  }
+  if (document.getElementById("screen-refs").style.display !== "none") renderRefs();
+}
+
+async function saveRubric(examType, areaKey, sections, message) {
+  const area = BlankRubrics.EXAMS[examType].areas[areaKey];
+  if (!rubricTableReady) { alert("채점 기준 저장 표가 아직 없습니다. Supabase SQL Editor 에서 rubrics.sql 을 한 번 실행한 뒤 새로고침하세요."); return; }
+  const { error } = await db.from("exam_rubrics").upsert({ exam_type: examType, area: areaKey, sections,
+    prev_sections: area.sections, updated_at: new Date().toISOString() });
+  if (error) { alert("적용 실패: " + error.message); return; }
+  delete rubricDrafts[`${examType}:${areaKey}`];
+  renderRefs(await reloadRefRows());
+  showToast(message);
+}
+async function applyRubric(examType, areaKey) {
+  await saveRubric(examType, areaKey, rubricDrafts[`${examType}:${areaKey}`].sections, "새 채점 기준 적용됨");
+}
+async function revertRubric(examType, areaKey) {
+  if (!confirm("직전 채점 기준으로 되돌릴까요? 다음 응시부터 반영됩니다.")) return;
+  await saveRubric(examType, areaKey, BlankRubrics.EXAMS[examType].areas[areaKey].prev, "이전 기준으로 되돌림");
+}
+function dropRubricDraft(examType, areaKey) { delete rubricDrafts[`${examType}:${areaKey}`]; renderRefs(); }
 
 async function deleteRef(slot) {
   const r = refRows.find(x => x.slot === slot);

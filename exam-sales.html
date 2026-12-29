@@ -91,8 +91,8 @@
     <textarea class="essay-input" id="ta-phone" placeholder="전화 시험 스크립트를 처음부터 끝까지 작성하세요."></textarea>
 
     <div class="part-header">2부 · 온라인 미팅 (백지)</div>
-    <div class="part-hint">온/오프라인 미팅 세일즈 덱: 슬라이드 1~18 설명 + 화면 공유 시연 순서대로 작성</div>
-    <textarea class="essay-input" id="ta-meeting" placeholder="온라인 미팅(세일즈 덱) 슬라이드 1~18 설명과 화면 공유 시연 내용을 작성하세요."></textarea>
+    <div class="part-hint">온/오프라인 미팅 세일즈 덱: 슬라이드 1~24 설명 + 관리자 화면 공유 시연(오프닝 · 1~3단계 · 개설 이후 · 클로징) 순서대로 작성</div>
+    <textarea class="essay-input" id="ta-meeting" placeholder="온라인 미팅(세일즈 덱) 슬라이드 1~24 설명과 관리자 화면 공유 시연 내용을 작성하세요."></textarea>
 
     <div class="submit-area"><p>제출 후에는 답안을 수정할 수 없습니다.</p><button class="btn" id="btn-submit">최종 제출</button></div>
   </div>
@@ -138,6 +138,7 @@ document.getElementById("btn-start").addEventListener("click", async () => {
   if(!name){ errBox.textContent="이름을 입력하세요."; errBox.style.display="block"; return; }
   const btn=document.getElementById("btn-start"); btn.disabled=true; btn.textContent="시작 중...";
   try {
+    await BlankRubrics.loadOverrides(db);  // 적용된 채점 기준 (실패하면 시험을 시작하지 않음)
     const today=new Date().toISOString().split("T")[0];
     const { data, error } = await db.from("exam_attempts").insert({ name, exam_date:today, exam_type:EXAM_TYPE }).select().single();
     if(error){ errBox.textContent = error.code==="23505" ? "오늘 이미 이 이름으로 이 시험에 응시한 기록이 있습니다." : ("오류: "+error.message);

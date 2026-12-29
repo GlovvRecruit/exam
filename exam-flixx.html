@@ -174,6 +174,7 @@ document.getElementById("btn-start").addEventListener("click", async () => {
   if(!name){ errBox.textContent="이름을 입력하세요."; errBox.style.display="block"; return; }
   const btn=document.getElementById("btn-start"); btn.disabled=true; btn.textContent="시작 중...";
   try {
+    await BlankRubrics.loadOverrides(db);  // 적용된 채점 기준 (실패하면 시험을 시작하지 않음)
     const today=new Date().toISOString().split("T")[0];
     const { data, error } = await db.from("exam_attempts").insert({ name, exam_date:today, exam_type:EXAM_TYPE }).select().single();
     if(error){ errBox.textContent = error.code==="23505" ? "오늘 이미 이 이름으로 이 시험에 응시한 기록이 있습니다." : ("오류: "+error.message);
@@ -205,7 +206,8 @@ document.getElementById("btn-submit").addEventListener("click", async ()=>{ if(!
 async function submitExam(){
   const btn=document.getElementById("btn-submit"); btn.disabled=true; btn.textContent="제출 중...";
   const text=getText();
-  const g=gradeItems(text, FLIXX_ITEMS);
+  const applied=BlankRubrics.EXAMS.flixx.areas.script.appliedAt ? BlankRubrics.gradeArea(text,"flixx","script") : null;
+  const g=applied ? { score:applied.score, raw:applied.raw, miss:applied.miss.map(p=>p.k+" (-"+p.w+"점)") } : gradeItems(text, FLIXX_ITEMS);
   const saved={ script:text, __scores:{ total:g.score } };
   const { error } = await db.from("exam_attempts").update({ essay_answers: saved, submitted_at: new Date().toISOString(),
     auto_score: g.score, essay_status: "graded" }).eq("id", currentAttemptId);

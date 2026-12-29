@@ -108,8 +108,10 @@ const EXAM_DURATION = 90;  // 분 단위, 0이면 시간 제한 없음
 ## 답안지 · 채점 기준 관리
 
 - 채점 기준은 `rubrics.js` 한 곳. 응시 페이지(`exam-onboarding.html`, `exam-sales.html`)와 `admin.html`이 같이 로드한다.
-- 현재 기준 출처 (2026-10-07): 온보딩 ← 「온보딩1. 진행」+「온보딩2. 방어 스크립트」 / 세일즈 전화 ← 「세일즈2. 전화」 / 세일즈 미팅 ← 「세일즈1. 온라인 미팅」
+- 기본 기준 출처 (2026-12-29): 온보딩 ← 「온보딩1. 진행」(26.12.02)+「온보딩2. 방어 스크립트」 / 세일즈 전화 ← 「세일즈2. 전화」 / 세일즈 미팅 ← 「세일즈1. 온라인 미팅」(26.11.20 버전)
 - admin 「정답 자료 관리」: 슬롯별 PDF 교체(텍스트 추출 → `exam_references`, 원본 → Storage `exam-references`), 원본/텍스트/채점기준 CSV 다운로드, 새 원문에 없는 채점 항목 표시.
-- 파일 교체만으로 자동 채점 키워드는 바뀌지 않는다. 「원문에 없는 채점 항목」이 뜨면 `rubrics.js` 갱신 필요.
+- 백지 시험(온보딩·세일즈·플릭스)은 답안지를 교체하면 AI(Edge Function `generate-rubric`)가 바뀐 채점 항목 초안을 만들고, admin 에서 「적용」을 누르면 `exam_rubrics` 표에 저장돼 다음 응시부터 쓰인다. 저장된 점수는 바뀌지 않는다.
+- ⚠️ `exam_rubrics` 에 행이 있는 영역은 `rubrics.js` 를 고쳐도 반영되지 않는다(표가 우선). `rubrics.js` 로 돌아가려면 그 행을 지운다.
+- 설치(1회): `rubrics.sql` 실행 → Edge Function `generate-rubric` 배포(`supabase/functions/generate-rubric/index.ts`) → 시크릿 `ANTHROPIC_API_KEY`. Authentication 의 신규 가입(Allow new users to sign up)은 꺼 둘 것 — 로그인 사용자 = 어드민 권한이다.
 - 원문 PDF에 내부 계정·비밀번호가 있으므로 `rubrics.js`(공개 저장소)에 절대 넣지 말 것.
 - 한국어 UI라 변수명·문자열에 한글 다수 포함. 인코딩 UTF-8 유지.

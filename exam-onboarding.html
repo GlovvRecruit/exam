@@ -129,6 +129,7 @@ document.getElementById("btn-start").addEventListener("click", async () => {
   if (!name) { errBox.textContent="이름을 입력하세요."; errBox.style.display="block"; return; }
   const btn = document.getElementById("btn-start"); btn.disabled=true; btn.textContent="시작 중...";
   try {
+    await BlankRubrics.loadOverrides(db);  // 적용된 채점 기준 (실패하면 시험을 시작하지 않음)
     const today = new Date().toISOString().split("T")[0];
     const { data, error } = await db.from("exam_attempts")
       .insert({ name, exam_date: today, exam_type: EXAM_TYPE }).select().single();
@@ -149,7 +150,7 @@ function escapeHtml(s){return (s||"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&
 function renderExam(){
   const c = document.getElementById("questions-container"); c.innerHTML="";
   const div = document.createElement("div"); div.className="q";
-  div.innerHTML = `<textarea class="essay-input" id="ta-all" style="min-height:560px;" placeholder="온보딩 표준화 전체 내용(참석 확인·오프닝부터 1~3단계, 모델 선정, 포스팅, 일본 진출·정부지원사업·피드백 미팅·마무리, 방어 스크립트까지)을 통문장으로 작성하세요."></textarea>`;
+  div.innerHTML = `<textarea class="essay-input" id="ta-all" style="min-height:560px;" placeholder="온보딩 표준화 전체 내용(오프닝부터 1~3단계, 모델 선정, 포스팅, 일본/미국 진출·정부지원사업·피드백 미팅·마무리, 방어 스크립트까지)을 통문장으로 작성하세요."></textarea>`;
   c.appendChild(div);
   const el = document.getElementById("ta-all");
   el.addEventListener("input",()=>{ answers.all = el.value; updateProgress(); saveDraft(); });
